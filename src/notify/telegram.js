@@ -43,32 +43,59 @@ export function splitMessage(text, limit = TELEGRAM_LIMIT) {
   return chunks;
 }
 
+// 일시 장애(연결 오류·429·5xx)는 잠시 뒤 다시 보낸다. 401·400 같은 설정 오류는 다시 보내도 같으니 바로 실패.
+// 연결 오류 뒤 재전송은 드물게 같은 글이 두 번 갈 수 있다(요청은 닿았는데 응답만 끊긴 경우) — 안 가는 것보다 낫다.
+export const RETRY_DELAYS_MS = [3000, 10000];
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryable(status) {
+  return status === 429 || status >= 500;
+}
+
+async function sendPart(part, { token, chatId, fetchImpl }) {
+  let response;
+  try {
+    response = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text: part, disable_web_page_preview: true }),
+    });
+  } catch (error) {
+    // 네트워크 오류 메시지에 URL(=토큰)이 들어 있을 수 있어 원인 코드만 남긴다
+    return { retry: true, error: new Error(`텔레그램 연결 실패(${error.cause?.code ?? error.code ?? error.name})`) };
+  }
+  if (response.ok) return { ok: true };
+  let description = "";
+  try {
+    description = (await response.json()).description ?? "";
+  } catch {
+    // 본문이 JSON 이 아니어도 상태 코드는 알려 준다
+  }
+  return {
+    retry: isRetryable(response.status),
+    error: new Error(`텔레그램 전송 실패 HTTP ${response.status}${description ? ` — ${description}` : ""}`),
+  };
+}
+
 /**
  * @returns {Promise<{ok:true, parts:number}>}  실패하면 던진다 (메시지에 토큰은 없다)
  */
-export async function sendTelegram(text, { token, chatId, fetchImpl = fetch } = {}) {
+export async function sendTelegram(
+  text,
+  { token, chatId, fetchImpl = fetch, retryDelays = RETRY_DELAYS_MS, sleep = sleepMs } = {},
+) {
   if (!token || !chatId) throw new Error("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 가 없습니다");
   const parts = splitMessage(text);
   for (const part of parts) {
-    let response;
-    try {
-      response = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, text: part, disable_web_page_preview: true }),
-      });
-    } catch (error) {
-      // 네트워크 오류 메시지에 URL(=토큰)이 들어 있을 수 있어 원인 코드만 남긴다
-      throw new Error(`텔레그램 연결 실패(${error.cause?.code ?? error.code ?? error.name})`);
-    }
-    if (!response.ok) {
-      let description = "";
-      try {
-        description = (await response.json()).description ?? "";
-      } catch {
-        // 본문이 JSON 이 아니어도 상태 코드는 알려 준다
+    for (let attempt = 0; ; attempt++) {
+      const result = await sendPart(part, { token, chatId, fetchImpl });
+      if (result.ok) break;
+      if (!result.retry || attempt >= retryDelays.length) {
+        if (attempt > 0) result.error.message += ` (${attempt + 1}번 시도)`;
+        throw result.error;
       }
-      throw new Error(`텔레그램 전송 실패 HTTP ${response.status}${description ? ` — ${description}` : ""}`);
+      console.error(`■ ${result.error.message} — ${retryDelays[attempt] / 1000}초 뒤 다시 보냅니다`);
+      await sleep(retryDelays[attempt]);
     }
   }
   return { ok: true, parts: parts.length };

@@ -10,7 +10,7 @@ import { withDir } from "../server/helpers.js";
 
 const skip = hasSqlite ? false : "이 Node에는 node:sqlite 가 없음(22.13+ 필요)";
 const LIVE = new Date("2026-08-16T22:00:00Z"); // 돌파 신호 당일 밤에 기록
-const config = { token: "123:SECRET", chatId: "42" };
+const config = { token: "123:SECRET", chatId: "42", retryDelays: [] }; // 시험에선 재시도 대기 없이
 
 const sender = (calls, { fail = false } = {}) => async (url, init) => {
   calls.push(JSON.parse(init.body).text);

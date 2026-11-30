@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { sendTelegram, splitMessage, telegramConfig } from "../../src/notify/telegram.js";
 
 const TOKEN = "123456:SECRET-TOKEN-VALUE";
+const noSleep = async () => {};
 const okFetch = (calls) => async (url, init) => {
   calls.push({ url, body: JSON.parse(init.body) });
   return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -51,11 +52,48 @@ test("네트워크 오류 문구에 주소(토큰)가 새지 않는다", async (
     throw Object.assign(new TypeError(`fetch failed https://api.telegram.org/bot${TOKEN}/sendMessage`), { cause: { code: "ENOTFOUND" } });
   };
   await assert.rejects(
-    sendTelegram("x", { token: TOKEN, chatId: "1", fetchImpl }),
+    sendTelegram("x", { token: TOKEN, chatId: "1", fetchImpl, sleep: noSleep }),
     (error) => /ENOTFOUND/.test(error.message) && !error.message.includes("SECRET"),
   );
 });
 
 test("설정이 없으면 보내지 않고 오류", async () => {
   await assert.rejects(sendTelegram("x", {}), /TELEGRAM_BOT_TOKEN/);
+});
+
+test("일시 연결 오류(ETIMEDOUT)는 기다렸다가 다시 보내 성공한다", async () => {
+  const waits = [];
+  let n = 0;
+  const fetchImpl = async () => {
+    n++;
+    if (n === 1) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } });
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const result = await sendTelegram("x", { token: TOKEN, chatId: "1", fetchImpl, sleep: async (ms) => waits.push(ms) });
+  assert.deepEqual(result, { ok: true, parts: 1 });
+  assert.equal(n, 2);
+  assert.deepEqual(waits, [3000]);
+});
+
+test("429·5xx 는 다시 보내고, 끝내 실패하면 시도 횟수를 알려 준다", async () => {
+  let n = 0;
+  const fetchImpl = async () => {
+    n++;
+    return { ok: false, status: 502, json: async () => ({ description: "Bad Gateway" }) };
+  };
+  await assert.rejects(
+    sendTelegram("x", { token: TOKEN, chatId: "1", fetchImpl, sleep: noSleep }),
+    (error) => /502/.test(error.message) && /3번 시도/.test(error.message),
+  );
+  assert.equal(n, 3);
+});
+
+test("401 같은 설정 오류는 다시 보내지 않는다", async () => {
+  let n = 0;
+  const fetchImpl = async () => {
+    n++;
+    return { ok: false, status: 401, json: async () => ({ description: "Unauthorized" }) };
+  };
+  await assert.rejects(sendTelegram("x", { token: TOKEN, chatId: "1", fetchImpl, sleep: noSleep }), /401/);
+  assert.equal(n, 1);
 });
