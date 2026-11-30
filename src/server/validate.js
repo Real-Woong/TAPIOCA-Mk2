@@ -1,7 +1,7 @@
 // 배치 하나를 «받아도 되는가» 검사합니다. 파일만 읽고 아무것도 바꾸지 않습니다(SQLite도 안 씁니다).
 //
 // 원칙: 수집기가 이미 걸렀다고 믿지 않고, 파일에 실제로 있는 것을 다시 셉니다.
-// 하나라도 어긋나면 errors 에 쌓고 ok=false — 그 배치는 통째로 3_rejected 로 갑니다.
+// 하나라도 어긋나면 errors 에 쌓고 ok=false (예외: 참고값 ac 가 이상하면 경고 후 비움) — 그 배치는 통째로 3_rejected 로 갑니다.
 // (일부만 받는 «반쯤 받기»는 하지 않습니다. 종목별 부분 누락은 PARTIAL 허용치로만 다룹니다.)
 
 import { createHash } from "node:crypto";
@@ -33,9 +33,24 @@ export function findBarProblem(bars) {
     if (bar.h < Math.max(bar.o, bar.c, bar.l) || bar.l > Math.min(bar.o, bar.c, bar.h)) {
       return `${bar.date} 고가·저가가 시가·종가와 모순입니다`;
     }
-    if (bar.ac !== undefined && bar.ac !== null && (!isNum(bar.ac) || bar.ac <= 0)) return `${bar.date} ac 값이 이상합니다: ${bar.ac}`;
   }
   return null;
+}
+
+/**
+ * 배당 조정 종가(ac)가 숫자가 아니거나 0 이하인 봉을 찾아 ac 를 null 로 바꾸고, 바꾼 봉의 날짜를 돌려줍니다.
+ * ac 는 전략 계산에 쓰지 않는 참고값이라, 이상하다고 배치 전체를 버리지 않습니다(2026-11-25·26에 AVZO 하나로 통째 탈락).
+ * 파일은 건드리지 않고 메모리의 봉만 고칩니다 — 해시 검사는 이미 끝난 뒤입니다.
+ */
+export function dropBadAdjClose(bars) {
+  const dates = [];
+  for (const bar of bars) {
+    if (bar.ac !== undefined && bar.ac !== null && (!isNum(bar.ac) || bar.ac <= 0)) {
+      dates.push(`${bar.date}(${bar.ac})`);
+      bar.ac = null;
+    }
+  }
+  return dates;
 }
 
 function parseJsonl(text, fileName, errors) {
@@ -124,6 +139,7 @@ export async function validateBatch(dir, { maxMissingRatio = DEFAULT_MAX_MISSING
   // ④ 종목별 검사
   const seen = new Set();
   let badBars = 0;
+  let badAcTickers = 0;
   for (const line of lines) {
     if (typeof line.ticker !== "string" || !universeSymbols.has(line.ticker)) {
       errors.push(`대상 목록에 없는 종목입니다: ${line.ticker}`);
@@ -137,6 +153,11 @@ export async function validateBatch(dir, { maxMissingRatio = DEFAULT_MAX_MISSING
       continue;
     }
     if (!Number.isFinite(Date.parse(line.fetchedAt ?? ""))) errors.push(`${line.ticker}: fetchedAt 이 이상합니다`);
+    const badAc = dropBadAdjClose(line.bars);
+    if (badAc.length) {
+      badAcTickers += 1;
+      if (badAcTickers <= 5) warnings.push(`${line.ticker}: 배당 조정 종가(ac)가 이상해 비웠습니다 — ${badAc.join(", ")}`);
+    }
     const problem = findBarProblem(line.bars);
     if (problem) {
       badBars += 1;
@@ -144,6 +165,7 @@ export async function validateBatch(dir, { maxMissingRatio = DEFAULT_MAX_MISSING
     }
     if (line.bars.at(-1).date > manifest.runDate) errors.push(`${line.ticker}: 수집일(${manifest.runDate})보다 미래의 봉이 있습니다`);
   }
+  if (badAcTickers > 5) warnings.push(`… ac 를 비운 종목이 ${badAcTickers}개입니다(위에는 5개만)`);
   if (badBars > 5) errors.push(`… 봉에 문제가 있는 종목이 ${badBars}개입니다(위에는 5개만)`);
 
   // ⑤ 얼마나 빠져도 받을지는 여기서 정합니다(수집기의 COMPLETE/PARTIAL 은 «사실»만 말합니다)

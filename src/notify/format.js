@@ -123,6 +123,22 @@ export function formatWatchdog({ latestAsOf, expected, lastBatch }) {
   ].filter((l, i, a) => l !== "" || a[i - 1] !== "").join("\n");
 }
 
+/** Mac 의 daily.sh 가 실패했을 때 보내는 경고. message 는 base64 로 넘어온 실패 이유(UTF-8). */
+export function formatFailAlert(messageB64) {
+  let reason = "";
+  try {
+    reason = Buffer.from(String(messageB64 ?? ""), "base64").toString("utf8").trim();
+  } catch {
+    // 디코딩이 안 되면 이유 없이 보낸다
+  }
+  return [
+    "✖ TAPIoca · 오늘 실행이 실패했습니다",
+    reason ? `이유: ${reason.slice(0, 500)}` : "이유: (전달되지 않음)",
+    "",
+    "Mac mini 의 data/logs/daily-날짜.log 와 서버 data/3_rejected 를 확인하세요.",
+  ].join("\n");
+}
+
 /** 지금 뉴욕 시각 기준으로 DB에 있어야 할 가장 최근 «평일» 봉 날짜. 휴장일은 모른다. */
 export function expectedAsOf(now = new Date()) {
   const ny = newYorkNow(now);

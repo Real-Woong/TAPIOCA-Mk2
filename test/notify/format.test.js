@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { expectedAsOf, formatDailyReport, formatStartReport, formatWatchdog } from "../../src/notify/format.js";
+import { expectedAsOf, formatDailyReport, formatFailAlert, formatStartReport, formatWatchdog } from "../../src/notify/format.js";
 
 const base = () => ({
   batch: { as_of: "2026-11-05", status: "COMPLETE", ok: 2790, requested: 2790, stale: 0 },
@@ -129,4 +129,11 @@ test("expectedAsOf: 마감 확정(16:30) 전이면 전 평일, 후이면 오늘,
   assert.equal(expectedAsOf(new Date("2026-11-05T21:00:00Z")), "2026-11-04"); // 목 16:00 NY: 아직 확정 전 → 수
   assert.equal(expectedAsOf(new Date("2026-11-07T15:00:00Z")), "2026-11-06"); // 토 → 금
   assert.equal(expectedAsOf(new Date("2026-11-09T15:00:00Z")), "2026-11-06"); // 월 10:00 NY → 금
+});
+
+test("formatFailAlert: base64 로 받은 한국어 이유를 풀어 넣고, 비었거나 깨지면 이유 없음으로 보낸다", () => {
+  const b64 = Buffer.from("서버 검수에서 탈락/오류(코드 2)", "utf8").toString("base64");
+  assert.match(formatFailAlert(b64), /이유: 서버 검수에서 탈락\/오류\(코드 2\)/);
+  assert.match(formatFailAlert(undefined), /전달되지 않음/);
+  assert.match(formatFailAlert(""), /전달되지 않음/);
 });

@@ -47,6 +47,8 @@ run_limited() {
   if [[ -e "$flag" ]]; then rm -f "$flag"; return 124; fi
   return $code
 }
+# 서버의 비대화형 셸은 ~/.bashrc 를 건너뛰어 nvm 의 npm 을 못 찾는다 — 직접 불러온다
+REMOTE_ENV='export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; '
 LOG="data/logs/daily-$(date +%F).log"
 exec >>"$LOG" 2>&1
 
@@ -54,6 +56,11 @@ say() { echo "[$(date '+%F %T')] $*"; }
 notify_fail() {
   say "✖ 실패: $1"
   osascript -e "display notification \"$1\" with title \"TAPIoca Ver2 수집 실패\"" >/dev/null 2>&1 || true
+  # 텔레그램 토큰은 서버에만 있다 — 서버를 거쳐 보낸다. 이유는 base64 로 넘겨 따옴표·한글 문제를 피한다.
+  # SSH 자체가 안 되는 실패면 못 보낸다(그때는 서버 watchdog 이 09:30 KST 에 «수집이 안 들어옴»을 알린다).
+  local b64; b64="$(printf '%s' "$1" | base64 | tr -d '\n')"
+  run_limited 60 ssh "${SSH_OPTS[@]}" "$SCREENER_SERVER" "bash -lc '${REMOTE_ENV}cd $REMOTE_DIR && npm run report -- --alert-b64 $b64'" \
+    || say "⚠ 실패 경고를 텔레그램으로 보내지 못했습니다"
 }
 
 # ── lock: 이미 돌고 있으면 건너뜀 (죽은 lock 은 PID 가 없으면 치움)
@@ -93,9 +100,6 @@ else
   run_limited "$SERVER_LIMIT_SEC" bash scripts/push.sh "$OUT" || { notify_fail "서버 전송 실패"; exit 1; }
   date '+%F %T' >"$PUSHED"
 fi
-
-# 서버의 비대화형 셸은 ~/.bashrc 를 건너뛰어 nvm 의 npm 을 못 찾는다 — 직접 불러온다
-REMOTE_ENV='export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; '
 
 # ── 3) 서버에서 검수·적재, 이어서 후보 상태 갱신 (로그인 셸로 불러 서버의 node 경로를 얻음)
 say "서버 검수 실행"

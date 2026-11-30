@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { findBarProblem, validateBatch } from "../../src/server/validate.js";
+import { dropBadAdjClose, findBarProblem, validateBatch } from "../../src/server/validate.js";
 import { bar, makeBatch, withDir } from "./helpers.js";
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
@@ -108,4 +108,33 @@ test("findBarProblem: 날짜 순서·음수 가격·거래량을 잡는다", () 
   assert.match(findBarProblem([bar("2026-11-03"), bar("2026-11-02")]), /오름차순/);
   assert.match(findBarProblem([{ ...bar("2026-11-02"), c: -1 }]), /c 값/);
   assert.match(findBarProblem([{ ...bar("2026-11-02"), v: -5 }]), /거래량/);
+});
+
+test("배당 조정 종가(ac)가 음수인 종목이 있어도 배치는 통과하고, 그 ac 만 비우며 경고를 남긴다(2026-11-25 AVZO)", async () => {
+  await withDir(async (dir) => {
+    await makeBatch(dir);
+    await rewriteBars(dir, (lines) => {
+      lines[0].bars[0].ac = -12.37;
+      lines[0].bars[1].ac = 10.5;
+      return lines;
+    });
+    const result = await validateBatch(dir);
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.ok, true);
+    assert.match(result.warnings.join(), /AAA: 배당 조정 종가\(ac\)가 이상해 비웠습니다/);
+    const aaa = result.data.lines.find((l) => l.ticker === "AAA");
+    assert.equal(aaa.bars[0].ac, null);
+    assert.equal(aaa.bars[1].ac, 10.5);
+  });
+});
+
+test("dropBadAdjClose: 0 이하·숫자 아님만 비우고 정상값·없음은 그대로", () => {
+  const bars = [
+    { ...bar("2026-11-02"), ac: 0 },
+    { ...bar("2026-11-03"), ac: "x" },
+    { ...bar("2026-11-04"), ac: 9.8 },
+    { ...bar("2026-11-05") },
+  ];
+  assert.deepEqual(dropBadAdjClose(bars), ["2026-11-02(0)", "2026-11-03(x)"]);
+  assert.deepEqual(bars.map((b) => b.ac), [null, null, 9.8, undefined]);
 });

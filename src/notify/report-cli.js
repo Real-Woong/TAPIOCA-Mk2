@@ -5,6 +5,7 @@
 //   npm run report -- --dry           보내지 않고 화면에만 출력 (표식도 안 옮김)
 //   npm run report -- --force         이미 보고한 기준일이어도 다시 보냄
 //   npm run report -- --watchdog      수집이 늦었는지 점검해서 늦었으면 경고 (하루 한 번, cron/타이머로)
+//   npm run report -- --alert-b64 <base64>  실패 경고 한 줄을 바로 보냄 (Mac 의 daily.sh 가 실패할 때 부름, DB 안 씀)
 //   npm run report -- --data /path/to/data
 //
 // 토큰은 프로젝트 폴더의 .env 에서 읽습니다 (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID).
@@ -15,7 +16,8 @@ import process from "node:process";
 import { openDb } from "../server/db.js";
 import { dataPaths } from "../server/paths.js";
 import { runReport, runWatchdog } from "./report.js";
-import { loadEnv, telegramConfig } from "./telegram.js";
+import { formatFailAlert } from "./format.js";
+import { loadEnv, sendTelegram, telegramConfig } from "./telegram.js";
 
 const has = (flag) => process.argv.includes(flag);
 const idx = process.argv.indexOf("--data");
@@ -24,6 +26,25 @@ const paths = dataPaths(idx >= 0 ? process.argv[idx + 1] : "data");
 loadEnv();
 const config = telegramConfig();
 const dry = has("--dry");
+
+const alertIdx = process.argv.indexOf("--alert-b64");
+if (alertIdx >= 0) {
+  const text = formatFailAlert(process.argv[alertIdx + 1]);
+  if (dry || !config) {
+    console.log(`\n${text}\n`);
+    if (!config) console.error("■ TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 가 .env 에 없어 보내지 못했습니다");
+    process.exit(config ? 0 : 1);
+  }
+  try {
+    await sendTelegram(text, config);
+    console.log("■ 실패 경고를 보냈습니다");
+  } catch (error) {
+    console.error(`■ 실패 경고 전송 실패: ${error.message}`);
+    process.exitCode = 1;
+  }
+  process.exit();
+}
+
 const db = openDb(paths.dbFile);
 
 try {
